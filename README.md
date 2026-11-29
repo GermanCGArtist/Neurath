@@ -10,6 +10,7 @@ Octilinear & geographic transit network planner, smooth JourneyMap vector overla
   - Compact top-left tool strip (`SELECT`, `+ STN`, `LINK`, `SPEC`, `LAYERS`, `DIAGRAM`) and right-click map context menu.
   - Non-degenerate minimap line ribbons and crisp `U`/mode station sign pictograms.
 - **Spectate Mode (`V`):** Freely inspect stations or map areas with a saved return anchor, previous gamemode restoration, and a compact top-center HUD pill.
+- **Easy Diagram Sharing & Import (`SHARE`):** Copy compact `NEURATH1:...` clipboard share codes, send diagrams directly to online players with Neurath installed (`neurath:share`), export/import `.ntransit` files (with Liskov `F8` Explorer actions), and auto-sync shared team maps over `liskov:sync`.
 - **Liskov Drives, VCS & Server Sync:** Stores `.ntransit` networks per world/server in Liskov Drives with automatic VCS snapshots and live `liskov:sync` reloads.
 
 ## Requirements
@@ -17,7 +18,7 @@ Octilinear & geographic transit network planner, smooth JourneyMap vector overla
 - **Minecraft:** `26.3`
 - **Fabric Loader:** `>=0.20.1` and **Fabric API**
 - **Java:** `25+`
-- **[Liskov](https://github.com/GermanCGArtist/Liskov):** `0.2.3+mc26.3`
+- **[Liskov](https://github.com/GermanCGArtist/Liskov):** `0.2.4+mc26.3`
 - **Recommended:** JourneyMap `26.x` (for fullscreen/minimap overlay integration)
 
 ## Controls & Shortcuts

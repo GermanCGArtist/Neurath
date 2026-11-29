@@ -5,6 +5,7 @@ import dev.liskov.ui.host.UiLayer;
 import dev.liskov.ui.theme.MubTheme;
 import dev.liskov.ui.theme.MubWidgets;
 import dev.neurath.client.NeurathClientState;
+import dev.neurath.client.share.ClientShareManager;
 import dev.neurath.client.spectate.ClientSpectateController;
 import dev.neurath.core.LineFolder;
 import dev.neurath.core.OctilinearLayoutEngine;
@@ -54,6 +55,7 @@ public final class TransitDiagramWindow implements UiLayer {
     private final OctilinearLayoutEngine layoutEngine = new OctilinearLayoutEngine();
     private final RouteFinder routeFinder = new RouteFinder();
     private final StationEditModal editModal = new StationEditModal();
+    private final TransitShareModal shareModal = new TransitShareModal();
     private final Set<TransitMode> visibleModes = EnumSet.allOf(TransitMode.class);
     private final ImString stationSearchBuf = new ImString(48);
     private final float[] thicknessBuf = new float[]{4.0f};
@@ -83,6 +85,14 @@ public final class TransitDiagramWindow implements UiLayer {
 
     public StationEditModal editModal() {
         return editModal;
+    }
+
+    public TransitShareModal shareModal() {
+        return shareModal;
+    }
+
+    public void requestFitView() {
+        this.fitViewPending = true;
     }
 
     public boolean isOpen() {
@@ -121,17 +131,20 @@ public final class TransitDiagramWindow implements UiLayer {
 
     @Override
     public boolean visible() {
-        return open.get() || editModal.isAnyOpen();
+        return open.get() || editModal.isAnyOpen() || shareModal.isOpen();
     }
 
     @Override
     public boolean blocksMouseGrab() {
-        return open.get() || editModal.isAnyOpen();
+        return open.get() || editModal.isAnyOpen() || shareModal.isOpen();
     }
 
     @Override
     public boolean wantsKey(int key, int scancode, int action, int mods) {
         if (!visible()) return false;
+        if (dev.liskov.ui.explorer.FilePickerModal.isOpen()) {
+            return false;
+        }
         // Always allow standard Minecraft/OS function shortcuts (F1, F2 screenshot, F3 debug, F11 fullscreen)
         if (key == 290 || key == 291 || key == 292 || key == 300) {
             return false;
@@ -148,7 +161,7 @@ public final class TransitDiagramWindow implements UiLayer {
             return true;
         }
         // Single-key diagram canvas shortcuts when diagram is open and not typing
-        if (open.get() && !editModal.isAnyOpen()) {
+        if (open.get() && !editModal.isAnyOpen() && !shareModal.isOpen()) {
             return key == 70 /* F */ || key == 71 /* G */ || key == 76 /* L */
                     || key == 48 /* 0 */ || key == 61 /* = */ || key == 45 /* - */;
         }
@@ -158,10 +171,13 @@ public final class TransitDiagramWindow implements UiLayer {
     @Override
     public void onKey(int key, int scancode, int action, int mods) {
         if (action != 1 /* GLFW_PRESS */) return;
+        if (dev.liskov.ui.explorer.FilePickerModal.isOpen()) return;
         boolean ctrl = (mods & (dev.liskov.ui.host.InputMap.GLFW_MOD_CONTROL | dev.liskov.ui.host.InputMap.GLFW_MOD_SUPER)) != 0;
         if (key == 256 /* GLFW_KEY_ESCAPE */) {
             if (editModal.isAnyOpen()) {
                 editModal.closeAll();
+            } else if (shareModal.isOpen()) {
+                shareModal.close();
             } else if (!stationSearchBuf.get().isEmpty() && !dev.liskov.ui.host.LiskovUiHost.imguiWantsTextInput()) {
                 stationSearchBuf.set("");
             } else if (open.get()) {
@@ -169,11 +185,11 @@ public final class TransitDiagramWindow implements UiLayer {
             }
             return;
         }
-        if (ctrl && key == 70 /* Ctrl+F */ && open.get() && !editModal.isAnyOpen()) {
+        if (ctrl && key == 70 /* Ctrl+F */ && open.get() && !editModal.isAnyOpen() && !shareModal.isOpen()) {
             focusSearchNextFrame = true;
             return;
         }
-        if (!open.get() || editModal.isAnyOpen() || dev.liskov.ui.host.LiskovUiHost.imguiWantsTextInput()) return;
+        if (!open.get() || editModal.isAnyOpen() || shareModal.isOpen() || dev.liskov.ui.host.LiskovUiHost.imguiWantsTextInput()) return;
         switch (key) {
             case 70 /* F */, 48 /* 0 */ -> fitViewPending = true;
             case 71 /* G */ -> { statsView = false; octilinearMode = !octilinearMode; }
@@ -194,6 +210,7 @@ public final class TransitDiagramWindow implements UiLayer {
             drawMainWindow();
         }
         editModal.draw();
+        shareModal.draw();
         if (wasOpen && !open.get()) {
             dev.liskov.ui.host.LiskovUiHost.regrabMouseIfFree();
         }
@@ -211,6 +228,7 @@ public final class TransitDiagramWindow implements UiLayer {
         int flags = ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoScrollbar;
         if (ImGui.begin("NEURATH // TRANSIT DIAGRAM##neurath_diagram", open, flags)) {
             drawTopToolbar();
+            drawIncomingShareBanner();
             ImGui.separator();
 
             float availW = ImGui.getContentRegionAvailX();
@@ -305,7 +323,36 @@ public final class TransitDiagramWindow implements UiLayer {
             state.save("Manual milestone snapshot", false);
         }
         ImGui.sameLine();
+        int pendingShares = ClientShareManager.get().pendingCount();
+        String shareLabel = pendingShares > 0 ? "SHARE [" + pendingShares + "]" : "SHARE";
+        SemanticColor shareTone = pendingShares > 0 ? SemanticColor.CTA : SemanticColor.FOCUS;
+        if (MubWidgets.termButton(shareLabel, shareTone)) {
+            shareModal.openSmart();
+        }
+        MubWidgets.tooltip("Share & Import Transit Diagram",
+                "Copy share code, send directly to online players, export/import .ntransit files, or sync with server drive.");
+        ImGui.sameLine();
         MubTheme.textColored(MubTheme.GUTTER, String.format("  %.0f%% · Dbl-click to edit", zoom * 100f));
+    }
+
+    private void drawIncomingShareBanner() {
+        List<ClientShareManager.IncomingShare> inbox = ClientShareManager.get().inbox();
+        if (inbox.isEmpty()) return;
+        ClientShareManager.IncomingShare newest = inbox.get(0);
+        ImGui.separator();
+        MubWidgets.termBadge("INBOX", SemanticColor.WARN);
+        ImGui.sameLine();
+        MubTheme.textColored(MubTheme.FG, String.format(
+                "%s shared '%s' (%d stations, %d lines)",
+                newest.senderName(), newest.networkName(), newest.stationCount(), newest.lineCount()));
+        ImGui.sameLine();
+        if (MubWidgets.termButton("REVIEW##banner_rev", SemanticColor.CTA, 72f, 20f)) {
+            shareModal.openInboxItemPreview(newest);
+        }
+        ImGui.sameLine(0f, 4f);
+        if (MubWidgets.termButton("DISMISS##banner_dis", SemanticColor.INK_MUTED, 72f, 20f)) {
+            ClientShareManager.get().removeFromInbox(newest.id());
+        }
     }
 
     private void drawLeftSidebar() {

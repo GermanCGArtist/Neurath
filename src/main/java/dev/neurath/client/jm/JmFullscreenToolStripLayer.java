@@ -5,6 +5,7 @@ import dev.liskov.ui.host.UiLayer;
 import dev.liskov.ui.theme.MubTheme;
 import dev.liskov.ui.theme.MubWidgets;
 import dev.neurath.client.NeurathClientState;
+import dev.neurath.client.share.ClientShareManager;
 import dev.neurath.client.ui.TransitDiagramWindow;
 import dev.neurath.core.LineFolder;
 import dev.neurath.core.Station;
@@ -156,6 +157,13 @@ public final class JmFullscreenToolStripLayer implements UiLayer {
             ImGui.sameLine(0f, 3f);
             if (MubWidgets.termButton("DIAGRAM", SemanticColor.CTA)) {
                 TransitDiagramWindow.get().setOpen(true);
+            }
+            ImGui.sameLine(0f, 3f);
+            int pendingShares = ClientShareManager.get().pendingCount();
+            String shareBtn = pendingShares > 0 ? "SHARE [" + pendingShares + "]" : "SHARE";
+            if (MubWidgets.termButton(shareBtn, pendingShares > 0 ? SemanticColor.WARN : SemanticColor.FOCUS)) {
+                TransitDiagramWindow.get().setOpen(true);
+                TransitDiagramWindow.get().shareModal().openSmart();
             }
 
             if (state.mapToolMode() == NeurathClientState.MapToolMode.CONNECT_LINE) {

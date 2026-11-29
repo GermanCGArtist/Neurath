@@ -1,7 +1,9 @@
 package dev.neurath;
 
+import dev.neurath.net.ServerShareManager;
 import dev.neurath.net.ServerSpectateManager;
 import dev.neurath.net.SpectatePayload;
+import dev.neurath.net.TransitSharePayload;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
@@ -17,19 +19,22 @@ import java.io.IOException;
 import java.nio.file.Path;
 
 /**
- * Common Fabric entrypoint for Neurath. Registers the {@code neurath:spectate} payload and
- * manages optional server-side Spectate anchors and permissions.
+ * Common Fabric entrypoint for Neurath. Registers the {@code neurath:spectate} and
+ * {@code neurath:share} payloads and manages server-side Spectate anchors and direct diagram sharing.
  */
 public final class NeurathMod implements ModInitializer {
     public static final String MOD_ID = "neurath";
     public static final Logger LOG = LoggerFactory.getLogger(MOD_ID);
 
     private volatile ServerSpectateManager spectateManager;
+    private final ServerShareManager shareManager = new ServerShareManager();
 
     @Override
     public void onInitialize() {
         PayloadTypeRegistry.serverboundPlay().register(SpectatePayload.TYPE, SpectatePayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(SpectatePayload.TYPE, SpectatePayload.CODEC);
+        PayloadTypeRegistry.serverboundPlay().register(TransitSharePayload.TYPE, TransitSharePayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(TransitSharePayload.TYPE, TransitSharePayload.CODEC);
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             try {
@@ -50,6 +55,9 @@ public final class NeurathMod implements ModInitializer {
             }
         });
 
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
+                shareManager.onPlayerDisconnect(handler.getPlayer().getUUID()));
+
         ServerPlayNetworking.registerGlobalReceiver(SpectatePayload.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
             MinecraftServer server = context.server();
@@ -59,6 +67,12 @@ public final class NeurathMod implements ModInitializer {
                     mgr.handlePacket(server, player, payload);
                 }
             });
+        });
+
+        ServerPlayNetworking.registerGlobalReceiver(TransitSharePayload.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            MinecraftServer server = context.server();
+            server.execute(() -> shareManager.handlePacket(server, player, payload));
         });
     }
 }

@@ -72,6 +72,39 @@ public final class TransitStorage {
         return LiskovPaths.resolveInside(rootDir, safe + ".ntransit");
     }
 
+    public Path exportsDir() {
+        return rootDir.resolve("shared");
+    }
+
+    public Path exportCopy(TransitNetwork network, String preferredName) throws IOException {
+        Files.createDirectories(exportsDir());
+        TransitNetwork sanitized = TransitShareCodec.deepCopy(network);
+        String rawBase = (preferredName != null && !preferredName.isBlank())
+                ? preferredName.trim()
+                : sanitized.networkName;
+        if (rawBase == null || rawBase.isBlank()) {
+            rawBase = "transit_network";
+        }
+        if (rawBase.toLowerCase(java.util.Locale.ROOT).endsWith(".ntransit")) {
+            rawBase = rawBase.substring(0, rawBase.length() - ".ntransit".length());
+        }
+        String safe = LiskovPaths.safeName(rawBase);
+        if (safe.isBlank()) {
+            safe = "transit_network";
+        }
+        Path target = LiskovPaths.resolveInside(exportsDir(), safe + ".ntransit");
+        LiskovPaths.writeAtomicUtf8(target, toJson(sanitized));
+        return target;
+    }
+
+    public TransitNetwork loadStrict(Path file) throws IOException {
+        if (file == null || !Files.isRegularFile(file)) {
+            throw new IOException("Transit file not found: " + file);
+        }
+        String raw = Files.readString(file, StandardCharsets.UTF_8);
+        return TransitShareCodec.decode(raw);
+    }
+
     public TransitNetwork load(Path file) throws IOException {
         if (file == null || !Files.isRegularFile(file)) {
             return new TransitNetwork();

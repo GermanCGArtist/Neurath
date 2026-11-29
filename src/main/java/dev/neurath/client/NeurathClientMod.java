@@ -2,14 +2,22 @@ package dev.neurath.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.liskov.core.SemanticColor;
+import dev.liskov.core.vcs.VcsStore;
 import dev.liskov.net.LiskovReloadBus;
+import dev.liskov.net.LiskovSyncClient;
+import dev.liskov.ui.explorer.FileActionRegistry;
 import dev.liskov.ui.host.LiskovUiHost;
 import dev.liskov.ui.theme.MubWidgets;
 import dev.neurath.NeurathMod;
 import dev.neurath.client.jm.JmFullscreenToolStripLayer;
+import dev.neurath.client.share.ClientShareManager;
 import dev.neurath.client.spectate.ClientSpectateController;
 import dev.neurath.client.ui.SpectateHudPillLayer;
 import dev.neurath.client.ui.TransitDiagramWindow;
+import dev.neurath.client.ui.TransitShareModal;
+import dev.neurath.core.TransitNetwork;
+import dev.neurath.core.TransitShareCodec;
+import dev.neurath.core.TransitStorage;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -20,8 +28,8 @@ import net.minecraft.resources.Identifier;
 
 /**
  * Fabric Client entrypoint for Neurath.
- * Wires Liskov storage/UI layers, Spectate networking + standalone keybind, JourneyMap tool strip,
- * and Command Palette entries.
+ * Wires Liskov storage/UI layers, Spectate & Share networking, JourneyMap tool strip,
+ * Liskov Explorer actions, and Command Palette entries.
  */
 public final class NeurathClientMod implements ClientModInitializer {
     private static KeyMapping spectateKey;
@@ -31,25 +39,44 @@ public final class NeurathClientMod implements ClientModInitializer {
     public void onInitializeClient() {
         NeurathClientState.get().initStorage();
         ClientSpectateController.get().initNetworking();
+        ClientShareManager.get().initNetworking();
+        LiskovSyncClient.get().setOpen(VcsStore.repoIdFor(NeurathClientState.SERVER_SYNC_RELATIVE_PATH), true);
 
         // Register Liskov ImGui layers
         LiskovUiHost.register(SpectateHudPillLayer.get());
         LiskovUiHost.register(JmFullscreenToolStripLayer.get());
         LiskovUiHost.register(TransitDiagramWindow.get());
 
-        // Reload transit network when Liskov Sync updates a .ntransit file
+        // Reload transit network when Liskov Sync updates a .ntransit file on a server drive
         LiskovReloadBus.subscribe(notice -> {
-            if (notice != null && notice.relativePath() != null && notice.relativePath().endsWith(".ntransit")) {
-                NeurathClientState.get().loadForContext(resolveCurrentContextKey());
-                MubWidgets.ToastHost.push("Reloaded synced transit map (v" + notice.versionNum() + ")", SemanticColor.MR);
+            if (notice == null || notice.relativePath() == null || !notice.relativePath().endsWith(".ntransit")) {
+                return;
             }
+            Minecraft mc = Minecraft.getInstance();
+            Runnable apply = () -> {
+                boolean updated = NeurathClientState.get().applySyncedFromServerDrive(
+                        notice.driveId(), notice.relativePath(), notice.versionNum(), notice.authorName());
+                if (updated) {
+                    TransitDiagramWindow.get().requestFitView();
+                    String who = (notice.authorName() != null && !notice.authorName().isBlank())
+                            ? notice.authorName() : "server";
+                    MubWidgets.ToastHost.push(
+                            "Synced transit map from " + who + " (v" + notice.versionNum() + ")",
+                            SemanticColor.MR);
+                }
+            };
+            if (mc != null) mc.execute(apply);
+            else apply.run();
         });
 
-        // Switch network context per world/server on join and reset spectate state on disconnect
+        // Switch network context per world/server on join and reset session state on disconnect
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) ->
                 client.execute(() -> NeurathClientState.get().loadForContext(resolveCurrentContextKey())));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) ->
-                client.execute(() -> ClientSpectateController.get().resetOnDisconnect()));
+                client.execute(() -> {
+                    ClientSpectateController.get().resetOnDisconnect();
+                    ClientShareManager.get().resetOnDisconnect();
+                }));
 
         // Register keybindings
         KeyMapping.Category cat = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(NeurathMod.MOD_ID, "main"));
@@ -67,13 +94,77 @@ public final class NeurathClientMod implements ClientModInitializer {
             }
         });
 
+        registerExplorerActions();
         registerCommandPalette();
+    }
+
+    private static void registerExplorerActions() {
+        FileActionRegistry.registerAction(new FileActionRegistry.Action(
+                "neurath.import_file",
+                "IMPORT IN NEURATH",
+                SemanticColor.CTA,
+                ft -> ft != null && TransitStorage.FILE_TYPE_ID.equals(ft.id()),
+                path -> {
+                    TransitStorage storage = NeurathClientState.get().storage();
+                    if (storage == null) return;
+                    try {
+                        TransitNetwork loaded = storage.loadStrict(path);
+                        TransitDiagramWindow.get().setOpen(true);
+                        TransitDiagramWindow.get().shareModal().openImportPreview(loaded, path.getFileName().toString());
+                    } catch (Exception e) {
+                        MubWidgets.ToastHost.push("Import failed: " + e.getMessage(), SemanticColor.DANGER);
+                    }
+                }
+        ));
+
+        FileActionRegistry.registerAction(new FileActionRegistry.Action(
+                "neurath.copy_file_code",
+                "COPY SHARE CODE",
+                SemanticColor.FOCUS,
+                ft -> ft != null && TransitStorage.FILE_TYPE_ID.equals(ft.id()),
+                path -> {
+                    TransitStorage storage = NeurathClientState.get().storage();
+                    if (storage == null) return;
+                    try {
+                        TransitNetwork loaded = storage.loadStrict(path);
+                        String code = TransitShareCodec.encode(loaded);
+                        TransitShareModal.copyToClipboard(code);
+                        MubWidgets.ToastHost.push(
+                                "Copied share code for " + loaded.networkName + " (" + code.length() + " chars)",
+                                SemanticColor.MR);
+                    } catch (Exception e) {
+                        MubWidgets.ToastHost.push("Failed encoding share code: " + e.getMessage(), SemanticColor.DANGER);
+                    }
+                }
+        ));
     }
 
     private static void registerCommandPalette() {
         MubWidgets.CommandPalette.register(new MubWidgets.CommandPalette.Entry(
                 "neurath.diagram", "Neurath: Open Transit Diagram (N / J Menu)", "Nt", SemanticColor.FOCUS,
                 () -> TransitDiagramWindow.get().toggle()));
+        MubWidgets.CommandPalette.register(new MubWidgets.CommandPalette.Entry(
+                "neurath.share", "Neurath: Share / Import Transit Diagram", "Nt", SemanticColor.CTA,
+                () -> {
+                    TransitDiagramWindow.get().setOpen(true);
+                    TransitDiagramWindow.get().shareModal().openSmart();
+                }));
+        MubWidgets.CommandPalette.register(new MubWidgets.CommandPalette.Entry(
+                "neurath.copy_code", "Neurath: Copy Transit Share Code", "Nt", SemanticColor.MR,
+                () -> {
+                    TransitNetwork net = NeurathClientState.get().network();
+                    String code = TransitShareCodec.encode(net);
+                    TransitShareModal.copyToClipboard(code);
+                    MubWidgets.ToastHost.push(
+                            "Copied share code (" + code.length() + " chars · " + net.stations.size() + " stn, " + net.lines.size() + " lines)",
+                            SemanticColor.MR);
+                }));
+        MubWidgets.CommandPalette.register(new MubWidgets.CommandPalette.Entry(
+                "neurath.paste_import", "Neurath: Import Transit Diagram from Clipboard", "Nt", SemanticColor.PLAYER,
+                () -> {
+                    TransitDiagramWindow.get().setOpen(true);
+                    TransitDiagramWindow.get().shareModal().openImportFromClipboard();
+                }));
         MubWidgets.CommandPalette.register(new MubWidgets.CommandPalette.Entry(
                 "neurath.spectate", "Neurath: Toggle Spectate / Return to Anchor (V)", "Sp", SemanticColor.PLAYER,
                 () -> ClientSpectateController.get().toggleStandalone()));
