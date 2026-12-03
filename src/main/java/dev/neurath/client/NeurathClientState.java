@@ -11,6 +11,7 @@ import dev.liskov.core.vcs.VcsStore;
 import dev.liskov.net.LiskovSyncClient;
 import dev.liskov.ui.theme.MubWidgets;
 import dev.neurath.core.Station;
+import dev.neurath.core.TeleportFavoritesStore;
 import dev.neurath.core.TransitLine;
 import dev.neurath.core.TransitMode;
 import dev.neurath.core.TransitNetwork;
@@ -25,6 +26,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -45,6 +48,7 @@ public final class NeurathClientState {
     }
 
     private TransitStorage storage;
+    private TeleportFavoritesStore favoritesStore;
     private Path activeFile;
     private TransitNetwork network = new TransitNetwork();
     private String activeLineId;
@@ -54,6 +58,13 @@ public final class NeurathClientState {
     private boolean showLinesOverlay = true;
     private boolean showStationsOverlay = true;
     private final List<Runnable> changeListeners = new CopyOnWriteArrayList<>();
+    private static final int HISTORY_LIMIT = 100;
+    private final Deque<String> undoHistory = new ArrayDeque<>();
+    private final Deque<String> redoHistory = new ArrayDeque<>();
+    private String lastHistorySnapshot;
+    private TransitNetwork pendingServerNetwork;
+    private String pendingServerAuthor;
+    private int pendingServerVersion;
 
     private NeurathClientState() {}
 
@@ -64,22 +75,38 @@ public final class NeurathClientState {
     public void initStorage() {
         try {
             this.storage = TransitStorage.createWithLiskovFs();
+            Path nsDir = LiskovFs.get().localRoot().resolve(TransitStorage.NAMESPACE_ID);
+            this.favoritesStore = new TeleportFavoritesStore(nsDir);
+            dev.neurath.client.spectate.ClientSpectateController.get()
+                    .setSpectatorSpeedMultiplier(favoritesStore.spectatorSpeedMultiplier());
             loadForContext("default");
         } catch (IOException e) {
             LOG.error("[Neurath] Failed to initialize TransitStorage", e);
         }
     }
 
+    public TeleportFavoritesStore favorites() {
+        return favoritesStore;
+    }
+
     public void loadForContext(String contextKey) {
+        if (favoritesStore != null) {
+            favoritesStore.loadForContext(contextKey);
+        }
         if (storage == null) return;
         this.activeFile = storage.fileForContext(contextKey);
         try {
             this.network = storage.load(activeFile);
             ensureDefaultLineIfEmpty();
+            clearHistory();
+            clearPendingServerNetwork();
             notifyChanged();
         } catch (IOException e) {
             LOG.warn("[Neurath] Failed loading transit network {}", activeFile, e);
             this.network = new TransitNetwork();
+            clearHistory();
+            clearPendingServerNetwork();
+            notifyChanged();
         }
     }
 
@@ -88,6 +115,12 @@ public final class NeurathClientState {
     }
 
     public void save(String commitMessage, boolean autoSave, boolean publishToServer) {
+        if (storage == null || activeFile == null) return;
+        recordHistoryIfChanged();
+        persist(commitMessage, autoSave, publishToServer);
+    }
+
+    private void persist(String commitMessage, boolean autoSave, boolean publishToServer) {
         if (storage == null || activeFile == null) return;
         try {
             Minecraft mc = Minecraft.getInstance();
@@ -121,6 +154,55 @@ public final class NeurathClientState {
             MubWidgets.ToastHost.push("Save failed: " + e.getMessage(), SemanticColor.DANGER);
         }
         notifyChanged();
+    }
+
+    public boolean canUndo() { return !undoHistory.isEmpty(); }
+    public boolean canRedo() { return !redoHistory.isEmpty(); }
+
+    public boolean undo() {
+        if (!canUndo()) return false;
+        pushBounded(redoHistory, TransitShareCodec.toCompactJson(network));
+        network = TransitShareCodec.decodeJson(undoHistory.pop());
+        lastHistorySnapshot = TransitShareCodec.toCompactJson(network);
+        clearInvalidSelections();
+        persist("Undo transit edit", true, true);
+        return true;
+    }
+
+    public boolean redo() {
+        if (!canRedo()) return false;
+        pushBounded(undoHistory, TransitShareCodec.toCompactJson(network));
+        network = TransitShareCodec.decodeJson(redoHistory.pop());
+        lastHistorySnapshot = TransitShareCodec.toCompactJson(network);
+        clearInvalidSelections();
+        persist("Redo transit edit", true, true);
+        return true;
+    }
+
+    private void recordHistoryIfChanged() {
+        String current = TransitShareCodec.toCompactJson(network);
+        if (lastHistorySnapshot != null && !lastHistorySnapshot.equals(current)) {
+            pushBounded(undoHistory, lastHistorySnapshot);
+            redoHistory.clear();
+        }
+        lastHistorySnapshot = current;
+    }
+
+    private static void pushBounded(Deque<String> stack, String value) {
+        stack.push(value);
+        while (stack.size() > HISTORY_LIMIT) stack.removeLast();
+    }
+
+    private void clearHistory() {
+        undoHistory.clear();
+        redoHistory.clear();
+        lastHistorySnapshot = network == null ? null : TransitShareCodec.toCompactJson(network);
+    }
+
+    private void clearInvalidSelections() {
+        if (selectedStationId != null && !network.stations.containsKey(selectedStationId)) selectedStationId = null;
+        if (activeLineId != null && !network.lines.containsKey(activeLineId)) activeLineId = null;
+        ensureDefaultLineIfEmpty();
     }
 
     public TransitStorage storage() {
@@ -166,20 +248,45 @@ public final class NeurathClientState {
             String currentCompact = TransitShareCodec.toCompactJson(this.network);
             String syncedCompact = TransitShareCodec.toCompactJson(synced);
             if (currentCompact.equals(syncedCompact)) {
+                clearPendingServerNetwork();
                 return false;
             }
-            this.network = synced;
-            this.pendingConnectFromId = null;
-            if (this.selectedStationId != null && !this.network.stations.containsKey(this.selectedStationId)) {
-                this.selectedStationId = null;
-            }
-            ensureDefaultLineIfEmpty();
-            save("Synced from server (v" + versionNum + ")", true, false);
+            this.pendingServerNetwork = TransitShareCodec.deepCopy(synced);
+            this.pendingServerAuthor = authorName;
+            this.pendingServerVersion = versionNum;
+            notifyChanged();
             return true;
         } catch (Exception e) {
             LOG.warn("[Neurath] Failed applying synced transit map from {}", syncedFile, e);
             return false;
         }
+    }
+
+    public boolean hasPendingServerNetwork() { return pendingServerNetwork != null; }
+    public String pendingServerAuthor() { return pendingServerAuthor; }
+    public int pendingServerVersion() { return pendingServerVersion; }
+
+    public void usePendingServerNetwork() {
+        if (pendingServerNetwork == null) return;
+        save("Backup before applying server transit map", false, false);
+        network = TransitShareCodec.deepCopy(pendingServerNetwork);
+        pendingConnectFromId = null;
+        clearInvalidSelections();
+        clearPendingServerNetwork();
+        clearHistory();
+        persist("Apply server transit map", true, false);
+    }
+
+    public void keepLocalAndPublish() {
+        if (pendingServerNetwork == null) return;
+        clearPendingServerNetwork();
+        save("Keep local transit map", true, true);
+    }
+
+    private void clearPendingServerNetwork() {
+        pendingServerNetwork = null;
+        pendingServerAuthor = null;
+        pendingServerVersion = 0;
     }
 
     public boolean publishToServerDrive(String message) {

@@ -6,6 +6,7 @@ import dev.liskov.ui.theme.MubTheme;
 import dev.liskov.ui.theme.MubWidgets;
 import dev.neurath.client.NeurathClientState;
 import dev.neurath.client.share.ClientShareManager;
+import dev.neurath.client.ui.TeleportWindow;
 import dev.neurath.client.ui.TransitDiagramWindow;
 import dev.neurath.core.LineFolder;
 import dev.neurath.core.Station;
@@ -164,6 +165,10 @@ public final class JmFullscreenToolStripLayer implements UiLayer {
             if (MubWidgets.termButton(shareBtn, pendingShares > 0 ? SemanticColor.WARN : SemanticColor.FOCUS)) {
                 TransitDiagramWindow.get().setOpen(true);
                 TransitDiagramWindow.get().shareModal().openSmart();
+            }
+            ImGui.sameLine(0f, 3f);
+            if (MubWidgets.termButton("TP", SemanticColor.PLAYER)) {
+                TeleportWindow.get().toggle();
             }
 
             if (state.mapToolMode() == NeurathClientState.MapToolMode.CONNECT_LINE) {
@@ -414,12 +419,12 @@ public final class JmFullscreenToolStripLayer implements UiLayer {
                     for (LineFolder f : net.folders) f.visible = true;
                 }
                 for (TransitLine l : net.lines.values()) l.visible = true;
-                state.notifyChanged();
+                state.save("Show all transit lines", true);
             }
             ImGui.sameLine(0f, 4f);
             if (MubWidgets.termButton("HIDE ALL", SemanticColor.INK_MUTED, 111f, 19f)) {
                 for (TransitLine l : net.lines.values()) l.visible = false;
-                state.notifyChanged();
+                state.save("Hide all transit lines", true);
             }
 
             List<LineFolder> folders = net.folders != null ? net.folders : List.of();
@@ -428,7 +433,7 @@ public final class JmFullscreenToolStripLayer implements UiLayer {
                 if (MubWidgets.termButton((folder.visible ? "[*] " : "[ ] ") + folder.name + " (" + inFolder.size() + ")##jmf_" + folder.id,
                         folder.visible ? SemanticColor.FOCUS : SemanticColor.INK_MUTED, -1f, 20f)) {
                     folder.visible = !folder.visible;
-                    state.notifyChanged();
+                    state.save("Toggle visibility for " + folder.name, true);
                 }
                 for (TransitLine line : inFolder) {
                     drawFilterLineRow(state, net, line, true);

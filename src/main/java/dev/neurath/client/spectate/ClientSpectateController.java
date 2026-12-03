@@ -22,11 +22,17 @@ import java.util.Locale;
  * Preserves the original non-spectator {@link SpectateAnchor} when hopping between multiple map targets.
  */
 public final class ClientSpectateController {
+    private static final float VANILLA_FLY_SPEED = 0.05f;
+    public static final float MIN_SPEED_MULTIPLIER = 1.0f;
+    public static final float MAX_SPEED_MULTIPLIER = 6.0f;
+
     private static final ClientSpectateController INSTANCE = new ClientSpectateController();
 
     private boolean spectating;
     private SpectateAnchor anchor;
     private String targetLabel = "";
+    private float spectatorSpeedMultiplier = 2.5f;
+    private boolean appliedCustomSpeed;
 
     private ClientSpectateController() {}
 
@@ -46,6 +52,45 @@ public final class ClientSpectateController {
         return targetLabel;
     }
 
+    public float spectatorSpeedMultiplier() {
+        return spectatorSpeedMultiplier;
+    }
+
+    public void setSpectatorSpeedMultiplier(float multiplier) {
+        float clamped = Math.max(MIN_SPEED_MULTIPLIER, Math.min(MAX_SPEED_MULTIPLIER, multiplier));
+        this.spectatorSpeedMultiplier = Math.round(clamped * 2f) * 0.5f;
+        var favs = dev.neurath.client.NeurathClientState.get().favorites();
+        if (favs != null && Math.abs(favs.spectatorSpeedMultiplier() - this.spectatorSpeedMultiplier) > 1e-4f) {
+            favs.setSpectatorSpeedMultiplier(this.spectatorSpeedMultiplier);
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.player != null && (spectating || mc.player.isSpectator())) {
+            mc.player.getAbilities().setFlyingSpeed(VANILLA_FLY_SPEED * this.spectatorSpeedMultiplier);
+            appliedCustomSpeed = true;
+            if (ClientPlayNetworking.canSend(SpectatePayload.TYPE)) {
+                SpectatePayload.Message req = new SpectatePayload.Message();
+                req.action = SpectatePayload.Action.SET_SPECTATE_SPEED;
+                req.spectatorSpeed = this.spectatorSpeedMultiplier;
+                ClientPlayNetworking.send(SpectatePayload.encode(req));
+            }
+        }
+    }
+
+    public void tickSpectatorSpeed(Minecraft mc) {
+        if (mc == null || mc.player == null) return;
+        boolean inSpectator = spectating || mc.player.isSpectator();
+        if (inSpectator) {
+            float desired = VANILLA_FLY_SPEED * spectatorSpeedMultiplier;
+            if (Math.abs(mc.player.getAbilities().getFlyingSpeed() - desired) > 1e-4f) {
+                mc.player.getAbilities().setFlyingSpeed(desired);
+            }
+            appliedCustomSpeed = true;
+        } else if (appliedCustomSpeed) {
+            mc.player.getAbilities().setFlyingSpeed(VANILLA_FLY_SPEED);
+            appliedCustomSpeed = false;
+        }
+    }
+
     public void initNetworking() {
         ClientPlayNetworking.registerGlobalReceiver(SpectatePayload.TYPE, (payload, context) -> {
             SpectatePayload.Message msg = payload.decode();
@@ -58,6 +103,7 @@ public final class ClientSpectateController {
         spectating = false;
         anchor = null;
         targetLabel = "";
+        appliedCustomSpeed = false;
     }
 
     private void handleS2C(SpectatePayload.Message msg) {
@@ -65,11 +111,20 @@ public final class ClientSpectateController {
             this.spectating = msg.active;
             this.anchor = msg.anchor;
             this.targetLabel = msg.targetLabel != null ? msg.targetLabel : "";
+            Minecraft mc = Minecraft.getInstance();
             if (msg.active) {
+                if (mc != null && mc.player != null) {
+                    mc.player.getAbilities().setFlyingSpeed(VANILLA_FLY_SPEED * spectatorSpeedMultiplier);
+                    appliedCustomSpeed = true;
+                }
                 MubWidgets.ToastHost.push(
                         "Spectating " + (targetLabel.isBlank() ? "area" : targetLabel) + " — press [V] to return",
                         SemanticColor.PLAYER);
             } else {
+                if (mc != null && mc.player != null) {
+                    mc.player.getAbilities().setFlyingSpeed(VANILLA_FLY_SPEED);
+                    appliedCustomSpeed = false;
+                }
                 MubWidgets.ToastHost.push("Returned to saved anchor", SemanticColor.MR);
             }
         } else if (msg.action == SpectatePayload.Action.ERROR && msg.error != null) {
@@ -84,6 +139,13 @@ public final class ClientSpectateController {
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.player == null) return;
 
+        if (spectating && !mc.player.isSpectator()) {
+            // Player switched out of spectator manually (e.g. F3+N or /gamemode creative); start fresh
+            spectating = false;
+            anchor = null;
+            targetLabel = "";
+        }
+
         if (spectating) {
             returnToAnchor();
             return;
@@ -93,6 +155,7 @@ public final class ClientSpectateController {
             SpectatePayload.Message req = new SpectatePayload.Message();
             req.action = SpectatePayload.Action.ENTER_IN_PLACE;
             req.targetLabel = "In-Place Spectate";
+            req.spectatorSpeed = spectatorSpeedMultiplier;
             ClientPlayNetworking.send(SpectatePayload.encode(req));
             return;
         }
@@ -102,6 +165,8 @@ public final class ClientSpectateController {
         spectating = true;
         targetLabel = "In-Place Spectate";
         sendCommand(mc, "gamemode spectator");
+        mc.player.getAbilities().setFlyingSpeed(VANILLA_FLY_SPEED * spectatorSpeedMultiplier);
+        appliedCustomSpeed = true;
         MubWidgets.ToastHost.push(
                 "Saved anchor (" + anchor.formattedCoords() + ") · Entered SPECTATOR",
                 SemanticColor.PLAYER);
@@ -128,6 +193,7 @@ public final class ClientSpectateController {
             req.targetYaw = yaw;
             req.targetPitch = pitch;
             req.targetLabel = lbl;
+            req.spectatorSpeed = spectatorSpeedMultiplier;
             ClientPlayNetworking.send(SpectatePayload.encode(req));
             return;
         }
@@ -137,10 +203,89 @@ public final class ClientSpectateController {
         spectating = true;
         targetLabel = lbl;
         sendCommand(mc, "gamemode spectator");
+        mc.player.getAbilities().setFlyingSpeed(VANILLA_FLY_SPEED * spectatorSpeedMultiplier);
+        appliedCustomSpeed = true;
         sendCommand(mc, String.format(Locale.ROOT,
                 "execute in %s run tp @s %.2f %.2f %.2f %.1f %.1f",
                 dim, x, y, z, yaw, pitch));
         MubWidgets.ToastHost.push("Spectating " + lbl + " — press [V] to return", SemanticColor.PLAYER);
+    }
+
+    /**
+     * Teleports to another online player (either entering/hopping Spectate mode or direct teleport).
+     */
+    public void teleportToPlayer(String playerUuid, String playerName, boolean spectate) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.player == null) return;
+        if ((playerUuid == null || playerUuid.isBlank()) && (playerName == null || playerName.isBlank())) return;
+
+        boolean useSpectate = spectate || (spectating && mc.player.isSpectator());
+        if (ClientPlayNetworking.canSend(SpectatePayload.TYPE)) {
+            SpectatePayload.Message req = new SpectatePayload.Message();
+            req.action = SpectatePayload.Action.TELEPORT_TO_PLAYER;
+            req.targetPlayerUuid = playerUuid;
+            req.targetPlayerName = playerName;
+            req.spectate = useSpectate;
+            req.spectatorSpeed = spectatorSpeedMultiplier;
+            ClientPlayNetworking.send(SpectatePayload.encode(req));
+            if (!useSpectate) {
+                MubWidgets.ToastHost.push("Teleported to " + playerName, SemanticColor.MR);
+            }
+            return;
+        }
+
+        if (useSpectate) {
+            saveLocalAnchorIfNeeded(mc);
+            spectating = true;
+            targetLabel = playerName;
+            sendCommand(mc, "gamemode spectator");
+            mc.player.getAbilities().setFlyingSpeed(VANILLA_FLY_SPEED * spectatorSpeedMultiplier);
+            appliedCustomSpeed = true;
+            sendCommand(mc, "tp @s " + playerName);
+            MubWidgets.ToastHost.push("Spectating " + playerName + " — press [V] to return", SemanticColor.PLAYER);
+        } else {
+            sendCommand(mc, "tp @s " + playerName);
+            MubWidgets.ToastHost.push("Teleported to " + playerName, SemanticColor.MR);
+        }
+    }
+
+    /**
+     * Teleports to a saved world coordinate (either entering/hopping Spectate mode or direct teleport).
+     */
+    public void teleportToPoint(String dimensionId, double x, double y, double z, float yaw, float pitch, String label, boolean spectate) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.player == null) return;
+        boolean useSpectate = spectate || (spectating && mc.player.isSpectator());
+        if (useSpectate) {
+            spectatePoint(dimensionId, x, y, z, yaw, pitch, label);
+            return;
+        }
+
+        String dim = (dimensionId == null || dimensionId.isBlank()) ? currentDimensionId(mc) : dimensionId;
+        String lbl = (label == null || label.isBlank())
+                ? String.format("Point (%d, %d)", (int) Math.floor(x), (int) Math.floor(z))
+                : label;
+
+        if (ClientPlayNetworking.canSend(SpectatePayload.TYPE)) {
+            SpectatePayload.Message req = new SpectatePayload.Message();
+            req.action = SpectatePayload.Action.TELEPORT_TO_POINT;
+            req.targetDimension = dim;
+            req.targetX = x;
+            req.targetY = y;
+            req.targetZ = z;
+            req.targetYaw = yaw;
+            req.targetPitch = pitch;
+            req.targetLabel = lbl;
+            req.spectate = false;
+            ClientPlayNetworking.send(SpectatePayload.encode(req));
+            MubWidgets.ToastHost.push("Teleported to " + lbl, SemanticColor.MR);
+            return;
+        }
+
+        sendCommand(mc, String.format(Locale.ROOT,
+                "execute in %s run tp @s %.2f %.2f %.2f %.1f %.1f",
+                dim, x, y, z, yaw, pitch));
+        MubWidgets.ToastHost.push("Teleported to " + lbl, SemanticColor.MR);
     }
 
     /**
@@ -177,6 +322,8 @@ public final class ClientSpectateController {
         spectating = false;
         anchor = null;
         targetLabel = "";
+        mc.player.getAbilities().setFlyingSpeed(VANILLA_FLY_SPEED);
+        appliedCustomSpeed = false;
         sendCommand(mc, String.format(Locale.ROOT,
                 "execute in %s run tp @s %.2f %.2f %.2f %.1f %.1f",
                 saved.dimensionId(), saved.x(), saved.y(), saved.z(), saved.yaw(), saved.pitch()));
@@ -187,7 +334,9 @@ public final class ClientSpectateController {
     }
 
     private void saveLocalAnchorIfNeeded(Minecraft mc) {
-        if (spectating && anchor != null) return; // preserve original anchor across hops
+        if (spectating && anchor != null && mc.player != null && mc.player.isSpectator()) {
+            return; // preserve original anchor across hops
+        }
         LocalPlayer p = mc.player;
         String prevMode = detectLocalGameMode(mc);
         anchor = new SpectateAnchor(
@@ -199,6 +348,16 @@ public final class ClientSpectateController {
     }
 
     private static String detectLocalGameMode(Minecraft mc) {
+        if (mc.gameMode != null) {
+            GameType playerMode = mc.gameMode.getPlayerMode();
+            if (playerMode != null && playerMode != GameType.SPECTATOR) {
+                return playerMode.getName();
+            }
+            GameType prevMode = mc.gameMode.getPreviousPlayerMode();
+            if (prevMode != null && prevMode != GameType.SPECTATOR) {
+                return prevMode.getName();
+            }
+        }
         ClientPacketListener conn = mc.getConnection();
         if (conn != null && mc.player != null) {
             PlayerInfo info = conn.getPlayerInfo(mc.player.getUUID());

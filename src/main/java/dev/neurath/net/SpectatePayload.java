@@ -25,6 +25,9 @@ public record SpectatePayload(String json) implements CustomPacketPayload {
         ENTER_IN_PLACE,
         ENTER_OR_HOP,
         RETURN,
+        TELEPORT_TO_PLAYER,
+        TELEPORT_TO_POINT,
+        SET_SPECTATE_SPEED,
         STATE_SYNC,
         ERROR
     }
@@ -39,6 +42,10 @@ public record SpectatePayload(String json) implements CustomPacketPayload {
         public float targetYaw;
         public float targetPitch;
         public String targetLabel;
+        public String targetPlayerUuid;
+        public String targetPlayerName;
+        public boolean spectate;
+        public float spectatorSpeed;
         public SpectateAnchor anchor;
         public String error;
     }

@@ -13,6 +13,7 @@ import dev.neurath.client.jm.JmFullscreenToolStripLayer;
 import dev.neurath.client.share.ClientShareManager;
 import dev.neurath.client.spectate.ClientSpectateController;
 import dev.neurath.client.ui.SpectateHudPillLayer;
+import dev.neurath.client.ui.TeleportWindow;
 import dev.neurath.client.ui.TransitDiagramWindow;
 import dev.neurath.client.ui.TransitShareModal;
 import dev.neurath.core.TransitNetwork;
@@ -34,6 +35,7 @@ import net.minecraft.resources.Identifier;
 public final class NeurathClientMod implements ClientModInitializer {
     private static KeyMapping spectateKey;
     private static KeyMapping diagramKey;
+    private static KeyMapping teleportKey;
 
     @Override
     public void onInitializeClient() {
@@ -46,6 +48,7 @@ public final class NeurathClientMod implements ClientModInitializer {
         LiskovUiHost.register(SpectateHudPillLayer.get());
         LiskovUiHost.register(JmFullscreenToolStripLayer.get());
         LiskovUiHost.register(TransitDiagramWindow.get());
+        LiskovUiHost.register(TeleportWindow.get());
 
         // Reload transit network when Liskov Sync updates a .ntransit file on a server drive
         LiskovReloadBus.subscribe(notice -> {
@@ -58,11 +61,10 @@ public final class NeurathClientMod implements ClientModInitializer {
                         notice.driveId(), notice.relativePath(), notice.versionNum(), notice.authorName());
                 if (updated) {
                     TransitDiagramWindow.get().requestFitView();
-                    String who = (notice.authorName() != null && !notice.authorName().isBlank())
-                            ? notice.authorName() : "server";
+                    TransitDiagramWindow.get().showSyncConflict();
                     MubWidgets.ToastHost.push(
-                            "Synced transit map from " + who + " (v" + notice.versionNum() + ")",
-                            SemanticColor.MR);
+                            "A different server transit map is ready. Choose which version to keep.",
+                            SemanticColor.WARN);
                 }
             };
             if (mc != null) mc.execute(apply);
@@ -84,13 +86,19 @@ public final class NeurathClientMod implements ClientModInitializer {
                 "key.neurath.spectate", InputConstants.KEY_V, cat));
         diagramKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.neurath.diagram", InputConstants.KEY_N, cat));
+        teleportKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.neurath.teleport", InputConstants.KEY_K, cat));
 
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            ClientSpectateController.get().tickSpectatorSpeed(mc);
             while (spectateKey.consumeClick()) {
                 ClientSpectateController.get().toggleStandalone();
             }
             while (diagramKey.consumeClick()) {
                 TransitDiagramWindow.get().toggle();
+            }
+            while (teleportKey.consumeClick()) {
+                TeleportWindow.get().toggle();
             }
         });
 
@@ -168,6 +176,9 @@ public final class NeurathClientMod implements ClientModInitializer {
         MubWidgets.CommandPalette.register(new MubWidgets.CommandPalette.Entry(
                 "neurath.spectate", "Neurath: Toggle Spectate / Return to Anchor (V)", "Sp", SemanticColor.PLAYER,
                 () -> ClientSpectateController.get().toggleStandalone()));
+        MubWidgets.CommandPalette.register(new MubWidgets.CommandPalette.Entry(
+                "neurath.teleport", "Neurath: Open Teleport & Favorites Menu (K)", "Tp", SemanticColor.CTA,
+                () -> TeleportWindow.get().toggle()));
         MubWidgets.CommandPalette.register(new MubWidgets.CommandPalette.Entry(
                 "neurath.add_station", "Neurath: Add Transit Station at Current Position", "Nt", SemanticColor.MR,
                 () -> {

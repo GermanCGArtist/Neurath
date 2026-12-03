@@ -35,6 +35,14 @@ Octilinear & geographic transit network planner, smooth JourneyMap vector overla
 | `L` | Diagram | Toggle station labels |
 | `=` / `-` | Diagram | Zoom in / out (mouse wheel zooms to cursor) |
 | `Esc` | Diagram / Modal | Close active modal → clear search → close diagram and return to gameplay |
+| `Ctrl+Z` / `Ctrl+Y` | Diagram | Undo / redo the last transit-network edit |
+
+## Editing and Sync Workflow
+
+- Click a station to select it. Hold `Ctrl` and click additional stations to build a multi-selection; the Inspector shows bulk add/remove actions for each line.
+- Undo and redo cover saved network edits for the current world or server session. A station drag is recorded as one edit; switching contexts starts a fresh history.
+- When a server map differs from the local map, Neurath opens the diagram and keeps both versions available until you choose **USE SERVER MAP** or **KEEP LOCAL + PUBLISH**.
+- Server sync choices replace or publish a complete map. Use the existing VCS snapshots when you need durable history across sessions.
 
 ## Building from Source
 

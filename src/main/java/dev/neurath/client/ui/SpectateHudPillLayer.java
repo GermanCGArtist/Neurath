@@ -12,8 +12,9 @@ import imgui.ImVec2;
 import java.util.Locale;
 
 /**
- * Compact top-center Liskov HUD pill shown while Spectate mode is active, reminding the player
- * of their saved return anchor, previous gamemode, and return shortcut.
+ * Compact bottom-right Liskov HUD pill shown while Spectate mode is active, reminding the player
+ * of their saved return anchor, previous gamemode, and return shortcut without overlapping
+ * top-center HUDs from Vitruvius, Manhattan, or vanilla bossbars.
  */
 public final class SpectateHudPillLayer implements UiLayer {
     private static final SpectateHudPillLayer INSTANCE = new SpectateHudPillLayer();
@@ -60,7 +61,7 @@ public final class SpectateHudPillLayer implements UiLayer {
                   + anchor.previousGameMode().toUpperCase(Locale.ROOT) + ")"
                 : "SAVED";
         String target = ctrl.targetLabel();
-        String line = "SPECTATING  |  ANCHOR: " + anchorText
+        String line = "SPECTATING (" + String.format(Locale.ROOT, "%.1fx", ctrl.spectatorSpeedMultiplier()) + ")  |  ANCHOR: " + anchorText
                 + (target != null && !target.isBlank() ? "  |  " + target : "")
                 + "  |  [V] RETURN";
 
@@ -72,8 +73,8 @@ public final class SpectateHudPillLayer implements UiLayer {
         float padY = 6f;
         float w = sz.x + padX * 2f + 4f;
         float h = sz.y + padY * 2f;
-        float x = vp.getPosX() + (vp.getSizeX() - w) * 0.5f;
-        float y = vp.getPosY() + 12f;
+        float x = vp.getPosX() + vp.getSizeX() - w - 12f;
+        float y = vp.getPosY() + vp.getSizeY() - h - 12f;
 
         int accent = MubTheme.u32(MubTheme.colorFor(SemanticColor.PLAYER));
         dl.addRectFilled(x, y, x + w, y + h, MubTheme.u32(MubTheme.PANEL, 0.94f));

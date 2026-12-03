@@ -38,6 +38,10 @@ public final class ServerSpectateManager {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Type ANCHOR_MAP_TYPE = new TypeToken<Map<String, SpectateAnchor>>() {}.getType();
 
+    private static final float VANILLA_FLY_SPEED = 0.05f;
+    private static final float MIN_SPECTATOR_MULTIPLIER = 1.0f;
+    private static final float MAX_SPECTATOR_MULTIPLIER = 6.0f;
+
     private final Path anchorFile;
     private final Map<UUID, SpectateAnchor> activeAnchors = new ConcurrentHashMap<>();
 
@@ -56,6 +60,11 @@ public final class ServerSpectateManager {
     public void onPlayerJoin(ServerPlayer player) {
         SpectateAnchor saved = activeAnchors.get(player.getUUID());
         if (saved != null) {
+            if (player.gameMode() != GameType.SPECTATOR) {
+                activeAnchors.remove(player.getUUID());
+                saveToDisk();
+                return;
+            }
             sendSync(player, true, saved, "Resumed Spectate");
         }
     }
@@ -70,31 +79,84 @@ public final class ServerSpectateManager {
         }
 
         switch (msg.action) {
-            case ENTER_IN_PLACE -> enterInPlace(player, msg.targetLabel);
+            case ENTER_IN_PLACE -> enterInPlace(player, msg.targetLabel, msg.spectatorSpeed);
             case ENTER_OR_HOP -> enterOrHop(server, player, msg);
             case RETURN -> returnToAnchor(server, player);
+            case TELEPORT_TO_PLAYER -> teleportToPlayer(server, player, msg);
+            case TELEPORT_TO_POINT -> teleportToPoint(server, player, msg);
+            case SET_SPECTATE_SPEED -> applySpectatorSpeedIfSpectating(player, msg.spectatorSpeed);
             default -> {}
         }
     }
 
-    private void enterInPlace(ServerPlayer player, String label) {
+    private SpectateAnchor ensureAnchor(ServerPlayer player) {
+        if (player.gameMode() != GameType.SPECTATOR) {
+            SpectateAnchor fresh = captureAnchor(player);
+            activeAnchors.put(player.getUUID(), fresh);
+            saveToDisk();
+            return fresh;
+        }
         SpectateAnchor anchor = activeAnchors.computeIfAbsent(player.getUUID(), id -> captureAnchor(player));
         saveToDisk();
+        return anchor;
+    }
+
+    private void enterInPlace(ServerPlayer player, String label, float speedMultiplier) {
+        SpectateAnchor anchor = ensureAnchor(player);
         player.setGameMode(GameType.SPECTATOR);
+        applySpectatorSpeed(player, speedMultiplier);
         sendSync(player, true, anchor, (label == null || label.isBlank()) ? "In-Place Spectate" : label);
     }
 
     private void enterOrHop(MinecraftServer server, ServerPlayer player, SpectatePayload.Message msg) {
-        SpectateAnchor anchor = activeAnchors.computeIfAbsent(player.getUUID(), id -> captureAnchor(player));
-        saveToDisk();
+        SpectateAnchor anchor = ensureAnchor(player);
 
         ServerLevel targetLevel = resolveLevel(server, msg.targetDimension);
         if (targetLevel == null) {
             targetLevel = player.level();
         }
         player.setGameMode(GameType.SPECTATOR);
+        applySpectatorSpeed(player, msg.spectatorSpeed);
         player.teleportTo(targetLevel, msg.targetX, msg.targetY, msg.targetZ, Set.of(), msg.targetYaw, msg.targetPitch, false);
         sendSync(player, true, anchor, msg.targetLabel);
+    }
+
+    private void teleportToPlayer(MinecraftServer server, ServerPlayer player, SpectatePayload.Message msg) {
+        ServerPlayer target = resolveTargetPlayer(server, msg.targetPlayerUuid, msg.targetPlayerName);
+        if (target == null) {
+            sendError(player, "Player not found or offline.");
+            return;
+        }
+        String label = target.getGameProfile().name();
+        if (msg.spectate || player.gameMode() == GameType.SPECTATOR) {
+            SpectateAnchor anchor = ensureAnchor(player);
+            player.setGameMode(GameType.SPECTATOR);
+            applySpectatorSpeed(player, msg.spectatorSpeed);
+            player.teleportTo(target.level(), target.getX(), target.getY(), target.getZ(),
+                    Set.of(), target.getYRot(), target.getXRot(), false);
+            sendSync(player, true, anchor, label);
+        } else {
+            player.teleportTo(target.level(), target.getX(), target.getY(), target.getZ(),
+                    Set.of(), target.getYRot(), target.getXRot(), false);
+        }
+    }
+
+    private void teleportToPoint(MinecraftServer server, ServerPlayer player, SpectatePayload.Message msg) {
+        ServerLevel targetLevel = resolveLevel(server, msg.targetDimension);
+        if (targetLevel == null) {
+            targetLevel = player.level();
+        }
+        if (msg.spectate || player.gameMode() == GameType.SPECTATOR) {
+            SpectateAnchor anchor = ensureAnchor(player);
+            player.setGameMode(GameType.SPECTATOR);
+            applySpectatorSpeed(player, msg.spectatorSpeed);
+            player.teleportTo(targetLevel, msg.targetX, msg.targetY, msg.targetZ,
+                    Set.of(), msg.targetYaw, msg.targetPitch, false);
+            sendSync(player, true, anchor, msg.targetLabel);
+        } else {
+            player.teleportTo(targetLevel, msg.targetX, msg.targetY, msg.targetZ,
+                    Set.of(), msg.targetYaw, msg.targetPitch, false);
+        }
     }
 
     private void returnToAnchor(MinecraftServer server, ServerPlayer player) {
@@ -112,12 +174,43 @@ public final class ServerSpectateManager {
         GameType restored = GameType.byName(anchor.previousGameMode(), GameType.SURVIVAL);
         if (restored == GameType.SPECTATOR) restored = GameType.SURVIVAL;
         player.setGameMode(restored);
+        player.getAbilities().setFlyingSpeed(VANILLA_FLY_SPEED);
+        player.onUpdateAbilities();
         sendSync(player, false, null, "");
+    }
+
+    private static void applySpectatorSpeedIfSpectating(ServerPlayer player, float multiplier) {
+        if (player.gameMode() == GameType.SPECTATOR) {
+            applySpectatorSpeed(player, multiplier);
+        }
+    }
+
+    private static void applySpectatorSpeed(ServerPlayer player, float multiplier) {
+        if (multiplier <= 0f) return;
+        float clamped = Math.max(MIN_SPECTATOR_MULTIPLIER, Math.min(MAX_SPECTATOR_MULTIPLIER, multiplier));
+        player.getAbilities().setFlyingSpeed(VANILLA_FLY_SPEED * clamped);
+        player.onUpdateAbilities();
+    }
+
+    private static ServerPlayer resolveTargetPlayer(MinecraftServer server, String uuidStr, String name) {
+        if (uuidStr != null && !uuidStr.isBlank()) {
+            try {
+                ServerPlayer byId = server.getPlayerList().getPlayer(UUID.fromString(uuidStr.trim()));
+                if (byId != null) return byId;
+            } catch (IllegalArgumentException ignored) {}
+        }
+        if (name != null && !name.isBlank()) {
+            return server.getPlayerList().getPlayerByName(name.trim());
+        }
+        return null;
     }
 
     private static SpectateAnchor captureAnchor(ServerPlayer player) {
         GameType cur = player.gameMode();
-        if (cur == null || cur == GameType.SPECTATOR) cur = GameType.SURVIVAL;
+        if (cur == null || cur == GameType.SPECTATOR) {
+            GameType prev = player.gameMode.getPreviousGameModeForPlayer();
+            cur = (prev != null && prev != GameType.SPECTATOR) ? prev : GameType.SURVIVAL;
+        }
         String dim = player.level().dimension().identifier().toString();
         return new SpectateAnchor(dim, player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot(), cur.getName());
     }

@@ -57,6 +57,7 @@ public final class TransitDiagramWindow implements UiLayer {
     private final StationEditModal editModal = new StationEditModal();
     private final TransitShareModal shareModal = new TransitShareModal();
     private final Set<TransitMode> visibleModes = EnumSet.allOf(TransitMode.class);
+    private final Set<String> selectedStationIds = new java.util.LinkedHashSet<>();
     private final ImString stationSearchBuf = new ImString(48);
     private final float[] thicknessBuf = new float[]{4.0f};
 
@@ -160,6 +161,7 @@ public final class TransitDiagramWindow implements UiLayer {
         if (dev.liskov.ui.host.LiskovUiHost.imguiWantsTextInput()) {
             return true;
         }
+        if (ctrl && (key == 90 /* Z */ || key == 89 /* Y */)) return true;
         // Single-key diagram canvas shortcuts when diagram is open and not typing
         if (open.get() && !editModal.isAnyOpen() && !shareModal.isOpen()) {
             return key == 70 /* F */ || key == 71 /* G */ || key == 76 /* L */
@@ -185,11 +187,20 @@ public final class TransitDiagramWindow implements UiLayer {
             }
             return;
         }
+        if (dev.liskov.ui.host.LiskovUiHost.imguiWantsTextInput()) return;
+        if (ctrl && key == 90 /* Z */) {
+            if (NeurathClientState.get().undo()) MubWidgets.ToastHost.push("Undid transit edit", SemanticColor.PLAYER);
+            return;
+        }
+        if (ctrl && key == 89 /* Y */) {
+            if (NeurathClientState.get().redo()) MubWidgets.ToastHost.push("Redid transit edit", SemanticColor.PLAYER);
+            return;
+        }
         if (ctrl && key == 70 /* Ctrl+F */ && open.get() && !editModal.isAnyOpen() && !shareModal.isOpen()) {
             focusSearchNextFrame = true;
             return;
         }
-        if (!open.get() || editModal.isAnyOpen() || shareModal.isOpen() || dev.liskov.ui.host.LiskovUiHost.imguiWantsTextInput()) return;
+        if (!open.get() || editModal.isAnyOpen() || shareModal.isOpen()) return;
         switch (key) {
             case 70 /* F */, 48 /* 0 */ -> fitViewPending = true;
             case 71 /* G */ -> { statsView = false; octilinearMode = !octilinearMode; }
@@ -228,6 +239,7 @@ public final class TransitDiagramWindow implements UiLayer {
         int flags = ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoScrollbar;
         if (ImGui.begin("NEURATH // TRANSIT DIAGRAM##neurath_diagram", open, flags)) {
             drawTopToolbar();
+            drawSyncConflictBanner();
             drawIncomingShareBanner();
             ImGui.separator();
 
@@ -265,6 +277,32 @@ public final class TransitDiagramWindow implements UiLayer {
             ImGui.endChild();
         }
         ImGui.end();
+    }
+
+    private void drawSyncConflictBanner() {
+        NeurathClientState state = NeurathClientState.get();
+        if (!state.hasPendingServerNetwork()) return;
+        ImGui.separator();
+        MubWidgets.termBadge("SYNC CHOICE", SemanticColor.WARN);
+        ImGui.sameLine();
+        String author = state.pendingServerAuthor();
+        MubTheme.textColored(MubTheme.FG, "Server map v" + state.pendingServerVersion()
+                + (author == null || author.isBlank() ? " is different from your local map." : " from " + author + " is different from your local map."));
+        ImGui.sameLine();
+        if (MubWidgets.termButton("KEEP LOCAL + PUBLISH", SemanticColor.MR, 174f, 21f)) {
+            state.keepLocalAndPublish();
+            MubWidgets.ToastHost.push("Kept and published your local transit map", SemanticColor.MR);
+        }
+        ImGui.sameLine();
+        if (MubWidgets.termButton("USE SERVER MAP", SemanticColor.CTA, 142f, 21f)) {
+            state.usePendingServerNetwork();
+            requestFitView();
+            MubWidgets.ToastHost.push("Applied server transit map", SemanticColor.CTA);
+        }
+    }
+
+    public void showSyncConflict() {
+        setOpen(true);
     }
 
     private void drawTopToolbar() {
@@ -367,6 +405,14 @@ public final class TransitDiagramWindow implements UiLayer {
         }
         ImGui.setNextItemWidth(-1f);
         ImGui.inputTextWithHint("##stn_search", "Search stations... (Ctrl+F)", stationSearchBuf);
+        float historyButtonW = (ImGui.getContentRegionAvailX() - 4f) * 0.5f;
+        boolean canUndo = state.canUndo();
+        if (MubWidgets.termButton("UNDO##history", canUndo ? SemanticColor.PLAYER : SemanticColor.INK_MUTED,
+                historyButtonW, 20f) && canUndo) state.undo();
+        ImGui.sameLine(0f, 4f);
+        boolean canRedo = state.canRedo();
+        if (MubWidgets.termButton("REDO##history", canRedo ? SemanticColor.PLAYER : SemanticColor.INK_MUTED,
+                historyButtonW, 20f) && canRedo) state.redo();
         String query = stationSearchBuf.get().trim().toLowerCase(Locale.ROOT);
         if (!query.isEmpty()) {
             int hits = 0;
@@ -376,6 +422,8 @@ public final class TransitDiagramWindow implements UiLayer {
                     boolean sel = s.id.equals(state.selectedStationId());
                     if (MubWidgets.termButton(s.code + " " + s.name + "##srch_" + s.id,
                             sel ? SemanticColor.FOCUS : SemanticColor.INK_MUTED, -1f, 20f)) {
+                        selectedStationIds.clear();
+                        selectedStationIds.add(s.id);
                         state.setSelectedStationId(s.id);
                         focusStationId = s.id;
                     }
@@ -472,6 +520,8 @@ public final class TransitDiagramWindow implements UiLayer {
 
                     if (MubWidgets.termButton(label + "##ord_" + bIdx + "_" + i,
                             isSel ? SemanticColor.FOCUS : (isExt ? SemanticColor.WARN : SemanticColor.INK_MUTED), nameBtnW, 20f)) {
+                        selectedStationIds.clear();
+                        selectedStationIds.add(sid);
                         state.setSelectedStationId(sid);
                         focusStationId = sid;
                     }
@@ -775,8 +825,17 @@ public final class TransitDiagramWindow implements UiLayer {
             boolean hit = Math.abs(mx - sx) <= (halfW + 6f) && Math.abs(my - sy) <= (halfH + 6f);
             if (mouseClicked && hit) {
                 clickedAnyStation = true;
-                state.setSelectedStationId(s.id);
-                if (octilinearMode) {
+                boolean multiSelect = ImGui.getIO().getKeyCtrl();
+                if (multiSelect) {
+                    if (!selectedStationIds.add(s.id)) selectedStationIds.remove(s.id);
+                } else {
+                    selectedStationIds.clear();
+                    selectedStationIds.add(s.id);
+                }
+                String primary = selectedStationIds.contains(s.id) ? s.id
+                        : (selectedStationIds.isEmpty() ? null : selectedStationIds.iterator().next());
+                state.setSelectedStationId(primary);
+                if (octilinearMode && !multiSelect) {
                     draggingStationId = s.id;
                 }
             }
@@ -789,7 +848,7 @@ public final class TransitDiagramWindow implements UiLayer {
                 s.pinAt(OctilinearLayoutEngine.snap(logicalX), OctilinearLayoutEngine.snap(logicalY));
             }
 
-            boolean selected = s.id.equals(state.selectedStationId());
+            boolean selected = selectedStationIds.contains(s.id) || s.id.equals(state.selectedStationId());
 
             // Subtle dark halo behind pictogram(s) so lines meet cleanly
             float pad = 2f;
@@ -1086,6 +1145,25 @@ public final class TransitDiagramWindow implements UiLayer {
         Station s = state.selectedStation();
 
         MubWidgets.sectionHeader("STATION INSPECTOR");
+        selectedStationIds.removeIf(id -> !net.stations.containsKey(id));
+        if (selectedStationIds.size() > 1) {
+            MubTheme.textColored(MubTheme.FG, selectedStationIds.size() + " stations selected (Ctrl-click to change selection).");
+            MubWidgets.sectionHeader("BULK LINE ASSIGNMENT");
+            for (TransitLine line : net.lines.values()) {
+                boolean allAssigned = selectedStationIds.stream().allMatch(line::servesStation);
+                String label = allAssigned ? "REMOVE FROM " : "ADD TO ";
+                if (MubWidgets.termButton(label + line.code + "##bulk_" + line.id,
+                        allAssigned ? SemanticColor.WARN : SemanticColor.FOCUS, -1f, 21f)) {
+                    for (String id : selectedStationIds) {
+                        if (allAssigned) line.removeStation(id);
+                        else if (!line.servesStation(id)) line.appendStop(id);
+                    }
+                    if (!allAssigned) state.setActiveLineId(line.id);
+                    state.save((allAssigned ? "Remove selected stations from " : "Assign selected stations to ") + line.code, true);
+                }
+            }
+            ImGui.separator();
+        }
         if (s == null) {
             MubTheme.textColored(MubTheme.GUTTER, "Click any station on the diagram to inspect or spectate.");
             return;
@@ -1205,6 +1283,7 @@ public final class TransitDiagramWindow implements UiLayer {
         }
         if (MubWidgets.termButton("DELETE STATION", SemanticColor.DANGER, -1f, 22f)) {
             net.removeStation(s.id);
+            selectedStationIds.clear();
             state.setSelectedStationId(null);
             state.save("Delete station " + s.name, true);
         }
