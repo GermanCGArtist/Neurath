@@ -6,6 +6,7 @@
   "description": "JourneyMap transit network & octilinear diagram addon with area/standalone Spectate, built on the Liskov UI library.",
   "authors": ["Julian"],
   "license": "MIT",
+  "icon": "assets/neurath/icon.png",
   "environment": "*",
   "entrypoints": {
     "main": [
