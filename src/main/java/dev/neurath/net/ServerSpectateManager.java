@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 import dev.liskov.core.LiskovPaths;
+import dev.neurath.core.NeurathServerConfig;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
@@ -44,6 +45,7 @@ public final class ServerSpectateManager {
 
     private final Path anchorFile;
     private final Map<UUID, SpectateAnchor> activeAnchors = new ConcurrentHashMap<>();
+    private volatile NeurathServerConfig config = new NeurathServerConfig();
 
     public ServerSpectateManager(Path worldNeurathDir) throws IOException {
         Files.createDirectories(worldNeurathDir);
@@ -51,10 +53,29 @@ public final class ServerSpectateManager {
         loadFromDisk();
     }
 
-    public boolean canSpectate(ServerPlayer player) {
-        if (player == null) return false;
+    public void setConfig(NeurathServerConfig config) {
+        this.config = config == null ? new NeurathServerConfig() : config;
+    }
+
+    private boolean hasOpLevel(ServerPlayer player) {
+        PermissionLevel level = PermissionLevel.byId(config.clampedOpLevel());
         return player.createCommandSourceStack().permissions()
-                .hasPermission(new Permission.HasCommandLevel(PermissionLevel.GAMEMASTERS));
+                .hasPermission(new Permission.HasCommandLevel(level));
+    }
+
+    private boolean isAllowed(ServerPlayer player, NeurathServerConfig.Rule rule, String node) {
+        if (player == null) return false;
+        if (hasOpLevel(player)) return true;
+        if (rule.grants(player.getUUID(), player.getGameProfile().name())) return true;
+        return config.usePermissionNodes && PermissionNodes.check(player, node);
+    }
+
+    public boolean canSpectate(ServerPlayer player) {
+        return isAllowed(player, config.spectate, "neurath.spectate");
+    }
+
+    public boolean canTeleport(ServerPlayer player) {
+        return isAllowed(player, config.teleport, "neurath.teleport");
     }
 
     public void onPlayerJoin(ServerPlayer player) {
@@ -73,15 +94,38 @@ public final class ServerSpectateManager {
         SpectatePayload.Message msg = payload.decode();
         if (msg == null || msg.action == null) return;
 
-        if (!canSpectate(player)) {
-            sendError(player, "Permission denied (requires OP level 2+).");
+        // Returning only restores the saved position and gamemode, so it is never gated:
+        // a player whose access was revoked mid-Spectate must still be able to get out.
+        if (msg.action == SpectatePayload.Action.RETURN) {
+            returnToAnchor(server, player);
+            return;
+        }
+
+        boolean spectating = player.gameMode() == GameType.SPECTATOR;
+        boolean needsSpectate = switch (msg.action) {
+            case TELEPORT_TO_PLAYER, TELEPORT_TO_POINT -> msg.spectate || spectating;
+            default -> true;
+        };
+
+        if (needsSpectate) {
+            if (!canSpectate(player)) {
+                sendError(player, "You don't have permission to use Spectate on this server.");
+                return;
+            }
+            // Someone put in spectator by other means (no Neurath anchor) would otherwise get an
+            // anchor at their current spot and could "return" into survival there. Only operators may.
+            if (spectating && !activeAnchors.containsKey(player.getUUID()) && !hasOpLevel(player)) {
+                sendError(player, "You are already in spectator mode outside of Neurath.");
+                return;
+            }
+        } else if (!canTeleport(player)) {
+            sendError(player, "You don't have permission to teleport on this server.");
             return;
         }
 
         switch (msg.action) {
             case ENTER_IN_PLACE -> enterInPlace(player, msg.targetLabel, msg.spectatorSpeed);
             case ENTER_OR_HOP -> enterOrHop(server, player, msg);
-            case RETURN -> returnToAnchor(server, player);
             case TELEPORT_TO_PLAYER -> teleportToPlayer(server, player, msg);
             case TELEPORT_TO_POINT -> teleportToPoint(server, player, msg);
             case SET_SPECTATE_SPEED -> applySpectatorSpeedIfSpectating(player, msg.spectatorSpeed);

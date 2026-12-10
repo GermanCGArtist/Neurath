@@ -1,10 +1,12 @@
 package dev.neurath;
 
+import dev.neurath.core.NeurathServerConfig;
 import dev.neurath.net.ServerShareManager;
 import dev.neurath.net.ServerSpectateManager;
 import dev.neurath.net.SpectatePayload;
 import dev.neurath.net.TransitSharePayload;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -39,7 +41,9 @@ public final class NeurathMod implements ModInitializer {
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             try {
                 Path dir = server.getWorldPath(LevelResource.ROOT).resolve(MOD_ID);
-                spectateManager = new ServerSpectateManager(dir);
+                ServerSpectateManager mgr = new ServerSpectateManager(dir);
+                mgr.setConfig(loadServerConfig());
+                spectateManager = mgr;
                 LOG.info("[Neurath] Server Spectate manager ready at {}", dir);
             } catch (IOException e) {
                 LOG.error("[Neurath] Failed to initialize ServerSpectateManager", e);
@@ -74,5 +78,19 @@ public final class NeurathMod implements ModInitializer {
             MinecraftServer server = context.server();
             server.execute(() -> shareManager.handlePacket(server, player, payload));
         });
+    }
+
+    private static NeurathServerConfig loadServerConfig() {
+        Path dir = FabricLoader.getInstance().getConfigDir();
+        try {
+            NeurathServerConfig cfg = NeurathServerConfig.loadOrCreate(dir);
+            LOG.info("[Neurath] Access: spectate={}, teleport={}, opLevel={}, permissionNodes={}",
+                    cfg.spectate.mode(), cfg.teleport.mode(), cfg.clampedOpLevel(), cfg.usePermissionNodes);
+            return cfg;
+        } catch (Exception e) {
+            LOG.error("[Neurath] Could not read {}; using defaults (OP only)",
+                    dir.resolve(NeurathServerConfig.FILE_NAME), e);
+            return new NeurathServerConfig();
+        }
     }
 }

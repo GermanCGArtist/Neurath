@@ -44,6 +44,27 @@ Octilinear & geographic transit network planner, smooth JourneyMap vector overla
 - When a server map differs from the local map, Neurath opens the diagram and keeps both versions available until you choose **USE SERVER MAP** or **KEEP LOCAL + PUBLISH**.
 - Server sync choices replace or publish a complete map. Use the existing VCS snapshots when you need durable history across sessions.
 
+## Spectate & Teleport Permissions
+
+Everything except Spectate and Teleport works for every player. By default those two need OP level 2. Without Neurath on the server, the client falls back to vanilla `/gamemode` and `/tp`, which always need OP.
+
+With Neurath installed on the server, an admin can open them up in `config/neurath-server.json`, which is created on first start. Changes take effect after a server restart.
+
+```json
+{
+  "opLevel": 2,
+  "spectate": { "access": "everyone", "allowlist": [] },
+  "teleport": { "access": "allowlist", "allowlist": ["Alice", "0f3c...-uuid"] },
+  "usePermissionNodes": true
+}
+```
+
+- **`access`:** `op` (default) means only players with `opLevel`. `allowlist` adds the listed names or UUIDs. `everyone` lets any player use it.
+- **`spectate`:** enter spectator mode, fly around and hop to players or favorites while spectating, and change spectator speed. **`teleport`:** move your real body to a player or a saved location.
+- **Permission nodes:** if the Fabric Permissions API is installed (for example with LuckPerms), `neurath.spectate` and `neurath.teleport` also grant access.
+- Returning from Spectate is always allowed, so a player whose access is removed can still get back. Players who are already in spectator mode for some other reason can't use Neurath's Spectate unless they have `opLevel`.
+- Note that spectator mode lets players see through walls and scout the whole world.
+
 ## Building from Source
 
 ```bash
