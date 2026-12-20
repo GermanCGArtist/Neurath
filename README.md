@@ -1,4 +1,10 @@
-# Neurath
+# Neurath (ARCHIVED)
+
+> **Archived:** Neurath has been merged into **[Liskov (`liskov-extras`)](https://github.com/GermanCGArtist/Liskov)**.
+> All transit network planning, JourneyMap integration, and Spectate features (including `/spectate` and `/return` commands for non-OP players without the client mod) now live under `dev.liskov.extras.neurath.*` inside `liskov-extras`.
+> This repository is kept read-only for historical reference.
+
+---
 
 Octilinear & geographic transit network planner, smooth JourneyMap vector overlay, and Spectate mode for **Minecraft 26.3** (Fabric, Java 25), built on [Liskov](https://github.com/GermanCGArtist/Liskov).
 
